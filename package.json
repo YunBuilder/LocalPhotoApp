@@ -1,0 +1,59 @@
+{
+  "name": "local-photo-album",
+  "version": "1.0.0",
+  "private": true,
+  "description": "基于 React + SQLite 的本地相册系统，支持加载本地文件夹、图片打标签与标签过滤",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev": "concurrently -k -n server,web -c cyan,green \"npm:server\" \"npm:client\"",
+    "server": "node --disable-warning=ExperimentalWarning server/index.js",
+    "client": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host",
+    "electron:dev": "npm run build && electron . --dev",
+    "electron": "npm run build && electron .",
+    "dist": "npm run build && electron-builder --win --x64",
+    "dist:dir": "npm run build && electron-builder --win --x64 --dir"
+  },
+  "build": {
+    "appId": "com.local.photoalbum",
+    "productName": "相册系统",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "server/**/*",
+      "package.json"
+    ],
+    "extraMetadata": {
+      "main": "electron/main.js"
+    },
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    },
+    "asar": true
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "image-size": "^1.2.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "vite": "^6.0.7"
+  }
+}
