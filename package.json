@@ -41,7 +41,13 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true
     },
-    "asar": true
+    "asar": true,
+    "publish": {
+      "provider": "github",
+      "owner": "YunBuilder",
+      "repo": "LocalPhotoApp",
+      "releaseType": "draft"
+    }
   },
   "dependencies": {
     "express": "^4.21.2",

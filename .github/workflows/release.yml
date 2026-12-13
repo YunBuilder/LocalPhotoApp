@@ -1,0 +1,87 @@
+name: Build & Release
+
+# 触发规则：
+#   - 推送到 main 分支：仅打包并上传为 Artifacts（用于验证打包是否成功）
+#   - 推送 v* 标签（如 v1.0.0）：打包并发布到 GitHub Release（草稿）
+#   - 手动触发：仅打包并上传为 Artifacts
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+# 创建 Release / 上传 Asset 需要写权限
+permissions:
+  contents: write
+
+# 同一 ref 上重复触发时，取消旧任务，避免并发发布冲突
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            args: --win --x64
+            name: windows-x64
+          - os: macos-latest
+            args: --mac --x64
+            name: macos-x64
+          - os: ubuntu-latest
+            args: --linux AppImage --x64
+            name: linux-x64
+
+    runs-on: ${{ matrix.os }}
+
+    # 项目 .npmrc 指向国内镜像；海外 runner 上覆盖为官方源，避免 electron 下载缓慢或失败
+    env:
+      ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+      ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      # AppImage 打包在较新的 Ubuntu 上需要 libfuse2，缺失则用 libfuse2t64 兜底
+      - name: Install Linux build dependency
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfuse2 2>/dev/null || sudo apt-get install -y libfuse2t64 || true
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build renderer
+        run: npm run build
+
+      - name: Package Electron app
+        # 仅 tag 构建发布到 Release；其余情况只打包
+        run: npx electron-builder ${{ matrix.args }} --publish ${{ startsWith(github.ref, 'refs/tags/v') && 'always' || 'never' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: album-${{ matrix.name }}
+          path: |
+            release/*.exe
+            release/*.msi
+            release/*.dmg
+            release/*.AppImage
+            release/*.zip
+            release/*.tar.gz
+            release/*.yml
+          if-no-files-found: warn
+          retention-days: 14

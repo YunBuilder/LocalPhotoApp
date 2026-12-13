@@ -20,6 +20,7 @@
 - [快捷键](#快捷键)
 - [系统架构](#系统架构)
 - [快速开始](#快速开始)
+- [自动打包与发布（GitHub Actions）](#自动打包与发布github-actions)
 - [项目结构](#项目结构)
 - [数据表结构](#数据表结构)
 - [API 参考](#api-参考)
@@ -180,10 +181,44 @@ npm run preview
 
 ---
 
+## 自动打包与发布（GitHub Actions）
+
+仓库已配置 `.github/workflows/release.yml`，推送代码后由 GitHub 云端自动打包，无需本机安装 electron-builder（也绕开了本机安全策略对批量文件操作的限制）。
+
+**触发方式**
+
+| 触发条件 | 行为 |
+|---|---|
+| 推送 `v*` 标签（如 `v1.0.0`） | 三平台并行打包，并发布到 GitHub Release（**草稿**，需手动点 Publish） |
+| 推送到 `main` 分支 | 仅打包并上传为 Artifacts，用于验证 |
+| 在 Actions 页手动 Run workflow | 仅打包并上传为 Artifacts |
+
+**产出平台**：Windows x64（NSIS 安装包 + 便携版）、macOS x64（dmg/zip）、Linux x64（AppImage）。下载位置：对应工作流的 Artifacts，或标签触发后的 Release 草稿页。
+
+**打一个版本发布**：
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+随后到仓库 **Actions** 页查看打包进度，完成后到 **Releases** 页把草稿发布即可。
+
+**几点说明**：
+
+- 发布目标仓库写在 `package.json` 的 `build.publish`（`YunBuilder/LocalPhotoApp`）；Fork 后请改成自己的 owner/repo。
+- 使用内置的 `secrets.GITHUB_TOKEN`，无需手动配置 Token；公开仓库 Actions 免费不限量，私有仓库免费额度约 2000 分钟/月，打一次包几分钟，够用。
+- workflow 用环境变量覆盖了 `.npmrc` 中的国内镜像，让海外 runner 从官方源下载 Electron，避免下载失败。
+- macOS 产物未签名，首次打开需在「系统设置 → 隐私与安全性」中手动允许；如需正式分发，在仓库 Secrets 配置 Apple 证书后开启签名与公证。
+
+---
+
 ## 项目结构
 
 ```
 .
+├── .github/workflows/
+│   └── release.yml         # GitHub Actions：三平台打包 + 发布 Release
 ├── electron/               # Electron 外壳
 │   ├── main.js             # 主进程：内嵌 Express、窗口管理、原生菜单、端口顺延
 │   └── preload.js          # 预加载脚本，暴露 window.electronAPI
