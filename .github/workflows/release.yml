@@ -9,6 +9,11 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布到的标签（如 v1.0.0）；留空则仅打包、不上传'
+        required: false
+        default: ''
 
 # 创建 Release / 上传 Asset 需要写权限
 permissions:
@@ -92,25 +97,37 @@ jobs:
   release:
     name: Publish Release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    # 标签推送，或在手动触发时填写了 tag，才执行发布。
+    # 用 !cancelled() 而不是默认的「依赖全部成功」：即使某个平台 build 失败，
+    # 也把其它平台已成功的产物发布出去，避免整体被连带跳过。
+    if: |
+      !cancelled() &&
+      (startsWith(github.ref, 'refs/tags/v') ||
+       (github.event_name == 'workflow_dispatch' && github.event.inputs.tag != ''))
     runs-on: ubuntu-latest
 
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v8
+        continue-on-error: true
         with:
           path: artifacts
           merge-multiple: true
 
       - name: List downloaded files
-        run: find artifacts -type f | sort
+        run: |
+          mkdir -p artifacts
+          echo "触发事件: ${{ github.event_name }}   ref: ${{ github.ref }}"
+          echo "待上传文件："
+          find artifacts -type f | sort
 
       - name: Create / update GitHub Release with installers
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
+          echo "目标标签 TAG=$TAG"
 
           # 1) Release 不存在则创建（同时保留 GitHub 自动附带的源码包）
           if ! gh release list --limit 1000 --json tagName --jq '.[].tagName' | grep -Fqx "$TAG"; then
@@ -124,7 +141,7 @@ jobs:
                -o -name 'latest*.yml' \) -print0)
 
           if [ ${#FILES[@]} -eq 0 ]; then
-            echo "::error::Artifacts 中没有找到任何安装包，请检查各平台打包步骤"
+            echo "::error::Artifacts 中没有找到任何安装包。请查看本次运行的 build 各平台是否失败（常见：Linux 的 libfuse、macOS 签名、Windows NSIS）。"
             exit 1
           fi
 
@@ -134,4 +151,10 @@ jobs:
           done
 
           # 3) 若命中历史草稿，转为正式发布，确保产物可被下载
-          gh release edit "$TAG" --draft=false || true
+          if ! gh release edit "$TAG" --draft=false; then
+            echo "::warning::自动转正式发布失败，请到 Releases 页手动 Publish 该草稿"
+          fi
+
+          # 4) 打印最终资产清单，便于在日志里直接核对
+          echo "----- Release 现有资产 -----"
+          gh release view "$TAG" --json assets --jq '.assets[].name'

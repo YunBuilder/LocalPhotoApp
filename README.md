@@ -191,7 +191,7 @@ npm run preview
 |---|---|
 | 推送 `v*` 标签（如 `v1.0.0`） | 三平台并行打包，安装包自动上传到该标签对应的 GitHub Release（直接发布，可下载） |
 | 推送到 `main` 分支 | 仅打包并上传为 Artifacts，用于验证 |
-| 在 Actions 页手动 Run workflow | 仅打包并上传为 Artifacts |
+| 在 Actions 页手动 Run workflow | 默认仅打包并上传为 Artifacts；若在 `tag` 输入框填写版本号（如 `v1.0.0`），则把产物发布到该标签的 Release |
 
 **产出平台**：Windows x64（NSIS 安装包 + 便携版）、macOS x64（dmg/zip）、Linux x64（AppImage）。标签触发后，安装包直接出现在对应 **Release** 的 Assets 里；非标签触发的构建则保存在工作流的 **Artifacts** 中。
 
