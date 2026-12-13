@@ -7,11 +7,12 @@ name: Build & Release
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    # 任何标签都视为一次发布（含 v / V 等大小写差异）
+    tags: ['*']
   workflow_dispatch:
     inputs:
       tag:
-        description: '要发布到的标签（如 v1.0.0）；留空则仅打包、不上传'
+        description: '要发布到的标签（如 V1.0.2）；留空则仅打包、不上传'
         required: false
         default: ''
 
@@ -102,7 +103,7 @@ jobs:
     # 也把其它平台已成功的产物发布出去，避免整体被连带跳过。
     if: |
       !cancelled() &&
-      (startsWith(github.ref, 'refs/tags/v') ||
+      (startsWith(github.ref, 'refs/tags/') ||
        (github.event_name == 'workflow_dispatch' && github.event.inputs.tag != ''))
     runs-on: ubuntu-latest
 
@@ -124,14 +125,39 @@ jobs:
       - name: Create / update GitHub Release with installers
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          # 关键：本 job 不检出代码，目录里没有 .git，gh 无法自动推断仓库。
+          # 必须显式告诉它目标仓库，否则会报 "fatal: not a git repository"。
+          GH_REPO: ${{ github.repository }}
+          TAG_INPUT: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          echo "目标标签 TAG=$TAG"
 
-          # 1) Release 不存在则创建（同时保留 GitHub 自动附带的源码包）
-          if ! gh release list --limit 1000 --json tagName --jq '.[].tagName' | grep -Fqx "$TAG"; then
-            gh release create "$TAG" --title "$TAG" --generate-notes
+          # 去掉首尾空白，避免手填标签时多一个空格导致找不到 / 新建出怪标签
+          TAG="$(printf '%s' "$TAG_INPUT" | tr -d '[:space:]')"
+          echo "触发事件=${GITHUB_EVENT_NAME}   ref=${GITHUB_REF}   目标标签=$TAG   仓库=$GH_REPO"
+
+          if [ -z "$TAG" ]; then
+            echo "::error::没有拿到目标标签，已中止"
+            exit 1
+          fi
+
+          # 0) 校正标签大小写：git 标签区分大小写，V1.0.2 与 v1.0.2 是两个不同的标签
+          EXISTING_TAGS="$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/" \
+            --jq '.[].ref' 2>/dev/null | sed 's#^refs/tags/##' || true)"
+          REAL_TAG="$(printf '%s\n' "$EXISTING_TAGS" | grep -ix -- "$TAG" | head -n1 || true)"
+          if [ -n "$REAL_TAG" ]; then
+            if [ "$REAL_TAG" != "$TAG" ]; then
+              echo "::warning::标签大小写不一致（输入 $TAG，实际 $REAL_TAG），已按实际标签发布"
+            fi
+            TAG="$REAL_TAG"
+          else
+            echo "::warning::远端不存在标签 $TAG，将在本次构建的提交（${GITHUB_SHA:0:7}）上创建它"
+          fi
+          echo "FINAL_TAG=$TAG" >> "$GITHUB_ENV"
+
+          # 1) Release 不存在则创建（--target 让新标签落在本次真正构建的那个提交上）
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --generate-notes --target "$GITHUB_SHA"
           fi
 
           # 2) 收集安装包与更新元数据，显式上传到该标签的 Release
@@ -157,4 +183,4 @@ jobs:
 
           # 4) 打印最终资产清单，便于在日志里直接核对
           echo "----- Release 现有资产 -----"
-          gh release view "$TAG" --json assets --jq '.assets[].name'
+          gh release view "$TAG" --json tagName,isDraft,assets --jq '"标签: \(.tagName)  草稿: \(.isDraft)", (.assets[].name)'

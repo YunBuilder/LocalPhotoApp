@@ -189,9 +189,9 @@ npm run preview
 
 | 触发条件 | 行为 |
 |---|---|
-| 推送 `v*` 标签（如 `v1.0.0`） | 三平台并行打包，安装包自动上传到该标签对应的 GitHub Release（直接发布，可下载） |
+| 推送任意标签（如 `v1.0.0`、`V1.0.2`） | 三平台并行打包，安装包自动上传到该标签对应的 GitHub Release（直接发布，可下载） |
 | 推送到 `main` 分支 | 仅打包并上传为 Artifacts，用于验证 |
-| 在 Actions 页手动 Run workflow | 默认仅打包并上传为 Artifacts；若在 `tag` 输入框填写版本号（如 `v1.0.0`），则把产物发布到该标签的 Release |
+| 在 Actions 页手动 Run workflow | 默认仅打包并上传为 Artifacts；若在 `tag` 输入框填写版本号（如 `V1.0.2`），则把产物发布到该标签的 Release（标签不存在时会按大小写自动匹配，仍未找到则在本次构建的提交上创建） |
 
 **产出平台**：Windows x64（NSIS 安装包 + 便携版）、macOS x64（dmg/zip）、Linux x64（AppImage）。标签触发后，安装包直接出现在对应 **Release** 的 Assets 里；非标签触发的构建则保存在工作流的 **Artifacts** 中。
 
@@ -207,6 +207,7 @@ git push origin v1.0.0
 **几点说明**：
 
 - 发布由 `release.yml` 里的 `gh release` 命令显式完成：先创建该标签的 Release，再逐个上传安装包。因此即使 Release 是事先手动建好的，产物也会正确追加进去，不会出现「只有源码、没有安装包」的情况。
+- 发布 job 不检出代码，因此通过环境变量 `GH_REPO` 告知 `gh` 目标仓库；缺少它时 `gh` 会报 `fatal: not a git repository`。
 - 使用内置的 `secrets.GITHUB_TOKEN`，无需手动配置 Token；公开仓库 Actions 免费不限量，私有仓库免费额度约 2000 分钟/月，打一次包几分钟，够用。
 - workflow 用环境变量覆盖了 `.npmrc` 中的国内镜像，让海外 runner 从官方源下载 Electron，避免下载失败。
 - macOS 产物未签名，首次打开需在「系统设置 → 隐私与安全性」中手动允许；如需正式分发，在仓库 Secrets 配置 Apple 证书后开启签名与公证。
