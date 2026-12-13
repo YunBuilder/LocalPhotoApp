@@ -189,17 +189,33 @@ npm run preview
 
 | 触发条件 | 行为 |
 |---|---|
-| 推送任意标签（如 `v1.0.0`、`V1.0.2`） | 三平台并行打包，安装包自动上传到该标签对应的 GitHub Release（直接发布，可下载） |
-| 推送到 `main` 分支 | 仅打包并上传为 Artifacts，用于验证 |
+| 推送任意标签（如 `V1.0.2`） | 三平台并行打包，安装包自动上传到该标签对应的 GitHub Release（直接发布，可下载） |
+| 推送到 `main` 分支 | 仅打包并上传为 Artifacts，用于验证（**不会**发布 Release） |
 | 在 Actions 页手动 Run workflow | 默认仅打包并上传为 Artifacts；若在 `tag` 输入框填写版本号（如 `V1.0.2`），则把产物发布到该标签的 Release（标签不存在时会按大小写自动匹配，仍未找到则在本次构建的提交上创建） |
 
 **产出平台**：Windows x64（NSIS 安装包 + 便携版）、macOS x64（dmg/zip）、Linux x64（AppImage）。标签触发后，安装包直接出现在对应 **Release** 的 Assets 里；非标签触发的构建则保存在工作流的 **Artifacts** 中。
 
+**产物文件名为什么是英文**：GitHub 会静默剥离 Release 资产名中的所有非 ASCII 字符。若直接用中文 `productName` 命名，`相册系统-1.0.2.dmg` 会变成 `-1.0.2.dmg`，且安装版与便携版剥掉中文后同名互相覆盖。因此 `package.json` 为各平台显式配置了 ASCII 的 `artifactName`，而中文 `productName` 仍然保留——窗口标题、安装目录、桌面快捷方式显示的都是中文。
+
+以 `version = 1.0.2` 为例，产物名为：
+
+```
+LocalPhotoAlbum-Setup-1.0.2-win-x64.exe       # NSIS 安装包
+LocalPhotoAlbum-Portable-1.0.2-win-x64.exe    # 免安装便携版
+LocalPhotoAlbum-1.0.2-mac-x64.dmg / .zip
+LocalPhotoAlbum-1.0.2-linux-x64.AppImage
+```
+
 **打一个版本发布**：
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+# 先在 package.json 里把 version 改成与标签一致，再提交
+git add .
+git commit -m "release: V1.0.2"
+git push
+
+git tag V1.0.2                # 标签必须打在含本次提交的 commit 上
+git push origin V1.0.2        # 单独推标签才会触发；普通 git push 不带标签
 ```
 
 随后到仓库 **Actions** 页查看打包进度，完成后到 **Releases** 页即可在 Assets 中看到各平台安装包。

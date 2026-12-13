@@ -1,6 +1,6 @@
 {
   "name": "local-photo-album",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "private": true,
   "description": "基于 React + SQLite 的本地相册系统，支持加载本地文件夹、图片打标签与标签过滤",
   "main": "electron/main.js",
@@ -34,12 +34,23 @@
       "target": [
         { "target": "nsis", "arch": ["x64"] },
         { "target": "portable", "arch": ["x64"] }
-      ]
+      ],
+      "artifactName": "LocalPhotoAlbum-${version}-win-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true
+      "createDesktopShortcut": true,
+      "artifactName": "LocalPhotoAlbum-Setup-${version}-win-${arch}.${ext}"
+    },
+    "portable": {
+      "artifactName": "LocalPhotoAlbum-Portable-${version}-win-${arch}.${ext}"
+    },
+    "mac": {
+      "artifactName": "LocalPhotoAlbum-${version}-mac-${arch}.${ext}"
+    },
+    "linux": {
+      "artifactName": "LocalPhotoAlbum-${version}-linux-${arch}.${ext}"
     },
     "asar": true
   },
