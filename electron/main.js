@@ -51,6 +51,8 @@ function buildMenu() {
       submenu: [
         { label: '导入文件夹', accelerator: 'CmdOrCtrl+I', click: () => mainWindow?.webContents.send('menu:import') },
         { type: 'separator' },
+        { label: '系统设置', accelerator: 'CmdOrCtrl+,', click: () => mainWindow?.webContents.send('menu:settings') },
+        { type: 'separator' },
         { role: 'quit', label: '退出' }
       ]
     },
@@ -121,5 +123,7 @@ app.on('activate', () => {
 })
 
 app.on('before-quit', () => {
+  // 退出时重新隐藏保险箱中临时显示的文件夹，避免退出后仍暴露在磁盘上
+  try { require('../server/index').vault?.hideAllTempShown?.() } catch (e) {}
   if (server) { try { server.close() } catch (e) {} }
 })

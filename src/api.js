@@ -1,17 +1,31 @@
 const BASE = ''
 
+// 保险箱解锁后保存在内存中的会话令牌（同时写入 sessionStorage 以便刷新恢复）
+let vaultToken = null
+// 开机密码解锁后的会话令牌（同样写入 sessionStorage 以便刷新恢复）
+let startupToken = null
+
 async function request(url, options = {}) {
   let res
+  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) }
+  if (vaultToken) headers['X-Vault-Token'] = vaultToken
+  if (startupToken) headers['X-Startup-Token'] = startupToken
   try {
     res = await fetch(BASE + url, {
-      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-      ...options
+      ...options,
+      headers
     })
   } catch (e) {
     throw new Error('无法连接到相册服务，请确认后端已启动（双击运行「一键启动.bat」）')
   }
   let body
   try { body = await res.json() } catch (e) { body = { ok: false, error: '服务器响应异常' } }
+  // 服务重启等导致开机会话失效时，通知界面回到锁屏
+  if (res.status === 401 && body.code === 'STARTUP_LOCKED') {
+    startupToken = null
+    try { sessionStorage.removeItem('startup_token') } catch (e) {}
+    try { window.dispatchEvent(new CustomEvent('startup-locked')) } catch (e) {}
+  }
   if (!res.ok || body.ok === false) throw new Error(body.error || `请求失败 (${res.status})`)
   return body.data
 }
@@ -62,7 +76,46 @@ export const api = {
   }),
   removeTagFromPhoto: (photoId, tagId) => request('/api/photos/' + photoId + '/tags/' + tagId, { method: 'DELETE' }),
 
+  // 保险箱
+  setVaultToken: (token) => { vaultToken = token || null },
+  getVaultToken: () => vaultToken,
+  vaultStatus: () => request('/api/vault/status'),
+  vaultSetup: (password) => request('/api/vault/setup', { method: 'POST', body: JSON.stringify({ password }) }),
+  vaultUnlock: (password) => request('/api/vault/unlock', { method: 'POST', body: JSON.stringify({ password }) }),
+  vaultLock: () => request('/api/vault/lock', { method: 'POST' }),
+  vaultFolders: () => request('/api/vault/folders'),
+  vaultMoveIn: (id) => request('/api/vault/move-in/' + id, { method: 'POST' }),
+  vaultMoveOut: (id) => request('/api/vault/move-out/' + id, { method: 'POST' }),
+  vaultReveal: (id) => request('/api/vault/folders/' + id + '/reveal', { method: 'POST' }),
+  vaultHide: (id) => request('/api/vault/folders/' + id + '/hide', { method: 'POST' }),
+  vaultDeleteFolder: (id) => request('/api/vault/folders/' + id, { method: 'DELETE' }),
+  vaultImportFolder: (path) => request('/api/vault/import-folder', { method: 'POST', body: JSON.stringify({ path }) }),
+  vaultImportFiles: (paths) => request('/api/vault/import-files', { method: 'POST', body: JSON.stringify({ paths }) }),
+
+  // 系统设置（开机密码）
+  setStartupToken: (token) => { startupToken = token || null },
+  getStartupToken: () => startupToken,
+  settingsStatus: () => request('/api/settings/status'),
+  settingsUnlock: (password) => request('/api/settings/unlock', { method: 'POST', body: JSON.stringify({ password }) }),
+  settingsSetPassword: (password, oldPassword) => request('/api/settings/startup-password', {
+    method: 'POST', body: JSON.stringify(oldPassword ? { password, oldPassword } : { password })
+  }),
+  settingsDisablePassword: (password) => request('/api/settings/startup-password', {
+    method: 'DELETE', body: JSON.stringify({ password })
+  }),
+  settingsLock: () => request('/api/settings/lock', { method: 'POST' }),
+  settingsAutoLock: () => request('/api/settings/auto-lock'),
+  settingsSetAutoLock: (minutes) => request('/api/settings/auto-lock', {
+    method: 'PUT', body: JSON.stringify({ minutes })
+  }),
+
   // 其它
   stats: () => request('/api/stats'),
-  mediaUrl: (id) => '/media/' + id
+  mediaUrl: (id) => {
+    const q = new URLSearchParams()
+    if (vaultToken) q.set('vaultToken', vaultToken)
+    if (startupToken) q.set('startupToken', startupToken)
+    const s = q.toString()
+    return '/media/' + id + (s ? '?' + s : '')
+  }
 }

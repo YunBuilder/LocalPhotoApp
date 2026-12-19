@@ -10,9 +10,24 @@ const DIST_DIR = path.join(__dirname, '..', 'dist')
 
 app.use(express.json({ limit: '1mb' }))
 
+// 系统设置（开机密码）：全局门禁必须在其它 API 路由之前挂载
+const settings = require('./settings').createSettings({ db, ok, fail })
+app.use(settings.guard)
+app.use('/api/settings', settings.router)
+
 // ---------- 工具函数 ----------
 function ok(res, data) { res.json({ ok: true, data }) }
 function fail(res, status, msg) { res.status(status).json({ ok: false, error: msg }) }
+
+// 导入进度状态（单实例）。前端可轮询 /api/import/progress 显示进度，避免"卡死"错觉。
+// 普通导入与保险箱导入共用同一状态，同一时间只允许一个导入任务。
+const importState = { active: false, phase: 'idle', scanned: 0, images: 0, saved: 0, error: null }
+
+// 保险箱模块（需在 importState 之后初始化，路由挂载在 /api/vault）
+const vault = require('./vault').createVault({
+  db, DB_PATH, fsUtils, importState, ok, fail, validateFolderDeletable
+})
+app.use('/api/vault', vault.router)
 
 // 给图片附上标签数组
 function attachTags(photos) {
@@ -47,9 +62,6 @@ app.get('/api/dirs', (req, res) => {
 })
 
 // ---------- 文件夹导入 ----------
-// 导入进度状态（单实例）。前端可轮询 /api/import/progress 显示进度，避免"卡死"错觉。
-const importState = { active: false, phase: 'idle', scanned: 0, images: 0, saved: 0, error: null }
-
 app.get('/api/import/progress', (req, res) => ok(res, { ...importState }))
 
 app.post('/api/import', async (req, res) => {
@@ -72,6 +84,10 @@ app.post('/api/import', async (req, res) => {
   let added = 0, updated = 0, skipped = 0
   try {
     let folder = db.prepare('SELECT * FROM folders WHERE path = ?').get(abs)
+    // 保险箱中的文件夹仍在原位置，不能作为普通文件夹重复导入
+    if (folder && folder.vault) {
+      return fail(res, 400, '该文件夹已在保险箱中，请先解锁保险箱并移出后再导入')
+    }
     if (!folder) {
       const r = db.prepare('INSERT INTO folders(path, name, last_scan) VALUES (?, ?, ?)')
         .run(abs, path.basename(abs) || abs, now)
@@ -132,6 +148,7 @@ app.get('/api/folders', (req, res) => {
   const rows = db.prepare(`
     SELECT f.*, COUNT(p.id) AS photo_count
     FROM folders f LEFT JOIN photos p ON p.folder_id = f.id
+    WHERE f.vault = 0
     GROUP BY f.id ORDER BY f.id DESC
   `).all()
   ok(res, rows)
@@ -142,6 +159,7 @@ app.delete('/api/folders/:id', (req, res) => {
   const id = Number(req.params.id)
   const folder = db.prepare('SELECT * FROM folders WHERE id = ?').get(id)
   if (!folder) return fail(res, 404, '文件夹记录不存在')
+  if (folder.vault) return fail(res, 403, '保险箱中的文件夹请通过保险箱界面操作')
   db.prepare('DELETE FROM folders WHERE id = ?').run(id) // 外键级联删除 photos 及 photo_tags
   ok(res, { deleted: true, note: '文件夹索引已移除，磁盘文件夹保留' })
 })
@@ -197,6 +215,7 @@ app.delete('/api/folders/:id/disk', (req, res) => {
   const id = Number(req.params.id)
   const folder = db.prepare('SELECT * FROM folders WHERE id = ?').get(id)
   if (!folder) return fail(res, 404, '文件夹记录不存在')
+  if (folder.vault) return fail(res, 403, '保险箱中的文件夹请通过保险箱界面操作')
 
   const check = validateFolderDeletable(folder.path)
   if (!check.ok) return fail(res, 400, check.error)
@@ -219,13 +238,29 @@ app.delete('/api/folders/:id/disk', (req, res) => {
 })
 
 // ---------- 图片列表 + 过滤 ----------
+// 保险箱中的图片默认不参与主相册浏览；只有解锁后按文件夹浏览时才可见
+// 按请求校验：图片所属文件夹在保险箱中且当前请求未解锁
+function photoLockedForReq(photo, req) {
+  if (!photo) return false
+  const folder = db.prepare('SELECT vault FROM folders WHERE id = ?').get(photo.folder_id)
+  return !!folder?.vault && !vault.isUnlockedRequest(req)
+}
+
 app.get('/api/photos', (req, res) => {
   const { tags, mode, search, folder, sort } = req.query
   const tagIds = (tags ? String(tags).split(',').map(Number).filter(Boolean) : [])
   const where = []
   const args = []
 
-  if (folder) { where.push('p.folder_id = ?'); args.push(Number(folder)) }
+  if (folder) {
+    const fid = Number(folder)
+    const f = db.prepare('SELECT id, vault FROM folders WHERE id = ?').get(fid)
+    if (f?.vault && !vault.isUnlockedRequest(req)) return fail(res, 403, '保险箱已锁定，请先解锁')
+    where.push('p.folder_id = ?'); args.push(fid)
+  } else {
+    // 主相册：排除保险箱中的文件夹
+    where.push('p.folder_id IN (SELECT id FROM folders WHERE vault = 0)')
+  }
   if (search) { where.push('p.filename LIKE ?'); args.push('%' + search + '%') }
 
   let sql = `SELECT p.* FROM photos p WHERE 1=1`
@@ -261,7 +296,8 @@ app.get('/api/photos', (req, res) => {
 app.get('/api/photos/:id', (req, res) => {
   const p = db.prepare('SELECT * FROM photos WHERE id = ?').get(Number(req.params.id))
   if (!p) return fail(res, 404, '图片不存在')
-  const folder = db.prepare('SELECT path, name FROM folders WHERE id = ?').get(p.folder_id)
+  if (photoLockedForReq(p, req)) return fail(res, 403, '保险箱已锁定，请先解锁')
+  const folder = db.prepare('SELECT path, name, vault FROM folders WHERE id = ?').get(p.folder_id)
   ok(res, { ...attachTags([p])[0], folder })
 })
 
@@ -270,6 +306,7 @@ app.delete('/api/photos/:id', (req, res) => {
   const id = Number(req.params.id)
   const p = db.prepare('SELECT * FROM photos WHERE id = ?').get(id)
   if (!p) return fail(res, 404, '图片不存在')
+  if (photoLockedForReq(p, req)) return fail(res, 403, '保险箱已锁定，请先解锁')
   db.prepare('DELETE FROM photos WHERE id = ?').run(id)
   ok(res, { deleted: true, note: '已从索引移除，磁盘文件未删除' })
 })
@@ -306,6 +343,7 @@ app.delete('/api/photos/:id/disk', (req, res) => {
   const id = Number(req.params.id)
   const p = db.prepare('SELECT * FROM photos WHERE id = ?').get(id)
   if (!p) return fail(res, 404, '图片不存在')
+  if (photoLockedForReq(p, req)) return fail(res, 403, '保险箱已锁定，请先解锁')
   const result = deleteDiskFile(p)
   if (!result.ok) return fail(res, 400, result.error)
   db.prepare('DELETE FROM photos WHERE id = ?').run(id)
@@ -318,6 +356,11 @@ app.post('/api/photos/batch-delete', (req, res) => {
     .map(Number).filter(Boolean)
   const fromDisk = req.body.fromDisk === true
   if (!ids.length) return fail(res, 400, '没有选择要删除的图片')
+  // 涉及保险箱图片时必须已解锁
+  for (const id of ids) {
+    const p = db.prepare('SELECT * FROM photos WHERE id = ?').get(id)
+    if (p && photoLockedForReq(p, req)) return fail(res, 403, '保险箱已锁定，请先解锁')
+  }
 
   let removed = 0
   let diskDeleted = 0
@@ -338,8 +381,11 @@ app.post('/api/photos/batch-delete', (req, res) => {
 
 // ---------- 媒体流（支持 Range） ----------
 app.get('/media/:id', (req, res) => {
-  const p = db.prepare('SELECT path, filename, size FROM photos WHERE id = ?').get(Number(req.params.id))
+  const p = db.prepare('SELECT path, filename, size, folder_id FROM photos WHERE id = ?').get(Number(req.params.id))
   if (!p) return fail(res, 404, '图片不存在')
+  const folder = db.prepare('SELECT vault FROM folders WHERE id = ?').get(p.folder_id)
+  const isVault = !!folder?.vault
+  if (isVault && !vault.isUnlockedRequest(req)) return fail(res, 403, '保险箱已锁定，请先解锁')
   if (!fsUtils.fileExists(p.path)) return fail(res, 404, '磁盘文件已丢失: ' + p.path)
 
   const ext = path.extname(p.filename).toLowerCase()
@@ -352,6 +398,8 @@ app.get('/media/:id', (req, res) => {
   const stat = fs.statSync(p.path)
   const fileSize = stat.size
   const range = req.headers.range
+  // 保险箱图片禁止缓存，锁定后不会残留可见内容
+  const cacheControl = isVault ? 'no-store, private' : 'public, max-age=86400'
 
   if (range) {
     const parts = /bytes=(\d*)-(\d*)/.exec(range)
@@ -365,7 +413,7 @@ app.get('/media/:id', (req, res) => {
       'Content-Length': end - start + 1,
       'Content-Range': `bytes ${start}-${end}/${fileSize}`,
       'Accept-Ranges': 'bytes',
-      'Cache-Control': 'public, max-age=86400'
+      'Cache-Control': cacheControl
     })
     fs.createReadStream(p.path, { start, end }).pipe(res)
   } else {
@@ -373,7 +421,7 @@ app.get('/media/:id', (req, res) => {
       'Content-Type': mime,
       'Content-Length': fileSize,
       'Accept-Ranges': 'bytes',
-      'Cache-Control': 'public, max-age=86400'
+      'Cache-Control': cacheControl
     })
     fs.createReadStream(p.path).pipe(res)
   }
@@ -381,7 +429,11 @@ app.get('/media/:id', (req, res) => {
 
 // 缩略图：直接使用原图（前端 CSS 缩放）；如需真正的缩略图可在此接入 sharp
 app.get('/media/:id/thumb', (req, res) => {
-  res.redirect('/media/' + req.params.id)
+  const q = new URLSearchParams()
+  if (req.query.vaultToken) q.set('vaultToken', String(req.query.vaultToken))
+  if (req.query.startupToken) q.set('startupToken', String(req.query.startupToken))
+  const s = q.toString()
+  res.redirect('/media/' + req.params.id + (s ? '?' + s : ''))
 })
 
 // ---------- 标签 ----------
@@ -479,10 +531,10 @@ app.delete('/api/photos/:id/tags/:tagId', (req, res) => {
 
 // ---------- 统计 ----------
 app.get('/api/stats', (req, res) => {
-  const photos = db.prepare('SELECT COUNT(*) AS c FROM photos').get().c
-  const folders = db.prepare('SELECT COUNT(*) AS c FROM folders').get().c
+  const photos = db.prepare('SELECT COUNT(*) AS c FROM photos p WHERE p.folder_id IN (SELECT id FROM folders WHERE vault = 0)').get().c
+  const folders = db.prepare('SELECT COUNT(*) AS c FROM folders WHERE vault = 0').get().c
   const tags = db.prepare('SELECT COUNT(*) AS c FROM tags').get().c
-  const totalSize = db.prepare('SELECT COALESCE(SUM(size),0) AS s FROM photos').get().s
+  const totalSize = db.prepare('SELECT COALESCE(SUM(p.size),0) AS s FROM photos p WHERE p.folder_id IN (SELECT id FROM folders WHERE vault = 0)').get().s
   ok(res, { photos, folders, tags, totalSize })
 })
 
@@ -542,4 +594,4 @@ if (require.main === module) {
   startServer()
 }
 
-module.exports = { app, startServer, PORT, DB_PATH }
+module.exports = { app, startServer, PORT, DB_PATH, vault, settings }

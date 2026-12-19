@@ -122,15 +122,17 @@ function imageSizeAsync(file) {
       // 读取前 64KB 足够图片头解析；大文件也不受影响
       const buf = Buffer.alloc(65536)
       fs.read(fd, buf, 0, buf.length, 0, (readErr, bytesRead) => {
-        fs.close(fd, () => {})
-        if (readErr || !bytesRead) return resolve({ width: null, height: null })
-        try {
-          const { imageSize: sizeOf } = require('image-size')
-          const dim = sizeOf(buf.subarray(0, bytesRead))
-          resolve({ width: dim.width || null, height: dim.height || null })
-        } catch (e) {
-          resolve({ width: null, height: null })
-        }
+        // 等待文件句柄真正关闭后再返回，避免 Windows 下随后移动/重命名文件夹时出现 EPERM
+        fs.close(fd, () => {
+          if (readErr || !bytesRead) return resolve({ width: null, height: null })
+          try {
+            const { imageSize: sizeOf } = require('image-size')
+            const dim = sizeOf(buf.subarray(0, bytesRead))
+            resolve({ width: dim.width || null, height: dim.height || null })
+          } catch (e) {
+            resolve({ width: null, height: null })
+          }
+        })
       })
     })
   })

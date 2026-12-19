@@ -64,11 +64,33 @@
 - 文件夹支持两种移除：**从相册移除**（保留磁盘文件夹）与**从磁盘删除整个文件夹**（递归永久删除，二次确认）
 - 内置安全校验：拒绝删除磁盘根目录、用户主目录、系统目录、AppData、项目目录、数据目录及其祖先目录
 
+### 保险箱（私密文件夹）
+- **首次使用设置密码**：密码使用 `scrypt` 加盐哈希保存到本地数据库，不上传；之后每次打开需输入密码解锁
+- **移入保险箱**：主相册的文件夹可一键移入保险箱——**不移动文件夹物理位置**，直接对原路径执行 Windows 命令 `attrib +s +h "目标文件夹路径"` 设为**系统+隐藏**属性；图片索引、标签一并保留
+- **保险箱内直接导入**：支持直接导入文件夹（保留原位置，仅 `attrib +s +h` 隐藏）或勾选图片文件导入（移动到数据目录 `.vault` 下自动创建「直接导入-时间」文件夹），导入后同样隐藏
+- **解锁浏览**：解锁后侧边栏显示保险箱文件夹，可正常浏览大图/详情/全屏预览；锁定状态下接口与媒体流均拒绝访问
+- **临时显示**：可对某个文件夹执行 `attrib -s -h "目标文件夹路径"` 临时在磁盘上显示；在**锁定/关闭保险箱**（含页面关闭、应用退出、服务重启）时自动重新执行 `attrib +s +h` 隐藏
+- **移出保险箱**：文件夹保持在原位置，仅执行 `attrib -s -h "目标文件夹路径"` 取消系统+隐藏属性，恢复显示并重新回到主相册（历史已移入 `.vault` 的文件夹会移回 `origin_path`）
+
+### 系统设置（开机密码）
+- 侧边栏「系统」区新增**系统设置**入口，Electron 原生菜单「文件 → 系统设置」（`Ctrl+,`）也可打开
+- 开机密码为**可选项**，支持首次设置、修改（需旧密码）、取消（需当前密码）、立即锁定
+- 启用后打开软件先显示锁屏页，输入正确密码才能进入主界面；未解锁时不会加载任何业务数据
+- 后端全局门禁：所有 `/api/*` 与 `/media/*` 请求都需有效会话令牌（`X-Startup-Token` 或 `?startupToken=`），直接访问接口或图片地址同样被拦截
+- 令牌只存在于服务进程内存，软件/服务重启后自动失效，需重新输入密码
+
+### 系统设置（自动锁定）
+- 系统设置弹框可选择**自动锁定超时时间**：关闭（默认）、快捷 1 / 5 / 15 / 30 分钟，或自定义 1～1440 分钟整数
+- **仅在设置了开机密码后有效**；取消开机密码后自动锁定不再生效（偏好保留，重新启用密码后恢复）
+- 在设定时长内无任何操作（鼠标移动/点击、键盘、滚轮、触摸、滚动、窗口获得焦点）即自动锁定，清除服务端会话并回到开机密码界面，锁屏会提示「长时间无操作，已自动锁定」
+- **全屏预览的自动播放模式不计时**：播放期间暂停空闲计时，结束播放后重新从完整时长开始计时
+- 服务端只保存配置并在前端到时调用 `/api/settings/lock` 清除会话，因此所有已打开窗口会同时失效
+
 ### 桌面版（Electron）
 - 前后端、数据库全部打包，双击 `exe` 即可使用，无需单独启动服务
 - 应用数据与开发模式**隔离**，保存在系统用户目录
 - 端口被占用时（如 `EADDRINUSE :3001`）自动顺延到 3002 / 3003…，桌面窗口自动适配实际端口，可与浏览器版共存
-- 原生菜单支持「导入文件夹」
+- 原生菜单支持「导入文件夹」与「系统设置」
 
 ---
 
@@ -240,19 +262,25 @@ git push origin V1.0.2        # 单独推标签才会触发；普通 git push �
 │   ├── main.js             # 主进程：内嵌 Express、窗口管理、原生菜单、端口顺延
 │   └── preload.js          # 预加载脚本，暴露 window.electronAPI
 ├── server/                 # 本地后端
-│   ├── index.js            # Express REST API、媒体流、文件夹删除安全校验
+│   ├── index.js            # Express REST API、媒体流、文件夹删除安全校验、开机密码门禁
+│   ├── vault.js            # 保险箱：密码/会话、移入移出、attrib 隐藏/显示、保险箱导入
+│   ├── settings.js         # 系统设置：开机密码哈希、会话令牌、自动锁定配置、全局访问守卫
 │   ├── db.js               # SQLite 建表 / 迁移 / transaction 兼容层
 │   └── fsUtils.js          # 目录浏览、异步分批扫描、图片尺寸识别
 ├── src/                    # React 前端
-│   ├── App.jsx             # 主界面、状态管理、批量操作、导航
-│   ├── api.js              # 前端 API 封装
+│   ├── App.jsx             # 主界面、状态管理、批量操作、导航、保险箱状态、开机密码门禁
+│   ├── api.js              # 前端 API 封装（含保险箱令牌与开机令牌）
 │   ├── styles.css          # 全局样式
 │   └── components/
 │       ├── FolderPicker.jsx      # 导入弹窗 + 进度
 │       ├── PhotoGrid.jsx         # 图片网格
 │       ├── PhotoDetail.jsx       # 图片详情、标签编辑、删除
 │       ├── FullscreenViewer.jsx  # 全屏预览、缩放平移、自动播放
-│       └── NewTagModal.jsx       # 新建标签
+│       ├── NewTagModal.jsx       # 新建标签
+│       ├── VaultModal.jsx        # 保险箱密码设置/解锁/文件夹管理
+│       ├── VaultImportPicker.jsx # 保险箱内直接导入文件夹或图片文件
+│       ├── StartupLock.jsx       # 开机密码锁屏
+│       └── SettingsModal.jsx     # 系统设置（开机密码、自动锁定超时）
 ├── data/                   # 浏览器版数据库（运行时生成）
 ├── dist/                   # 前端构建产物（运行时生成）
 ├── 一键启动.bat             # 浏览器版一键启动
@@ -267,10 +295,12 @@ git push origin V1.0.2        # 单独推标签才会触发；普通 git push �
 
 | 表 | 字段 | 说明 |
 |---|---|---|
-| `folders` | `id, path, name, last_scan` | 已导入的文件夹 |
+| `folders` | `id, path, name, last_scan, vault, origin_path, temp_shown` | 已导入的文件夹；`vault=1` 表示在保险箱中（文件夹保留在原位置），`origin_path` 仅兼容记录历史已移动文件夹的原位置，`temp_shown=1` 表示临时显示在磁盘 |
 | `photos` | `id, folder_id, path, filename, mtime, size, width, height, added_at` | 图片索引 |
 | `tags` | `id, name, color, created_at` | 标签 |
 | `photo_tags` | `photo_id, tag_id, created_at` | 图片与标签的多对多关联 |
+| `vault_config` | `id, password_hash, salt, created_at, updated_at` | 保险箱密码（`scrypt` 加盐哈希与盐值） |
+| `app_settings` | `id, startup_password_hash, startup_salt, auto_lock_minutes, updated_at` | 系统设置；开机密码启用时保存 `scrypt` 加盐哈希与盐值；`auto_lock_minutes` 为自动锁定超时分钟数（0 = 关闭） |
 
 通过外键级联删除保证数据一致性；数据库层封装了 `transaction()` 兼容层，便于在不同 SQLite 驱动间切换。
 
@@ -298,8 +328,31 @@ git push origin V1.0.2        # 单独推标签才会触发；普通 git push �
 | `POST` | `/api/photos/:id/tags` | 给图片打标签（按 ID 或名称） |
 | `DELETE` | `/api/photos/:id/tags/:tagId` | 移除图片标签 |
 | `POST` | `/api/photos/batch-tags` | 批量打标签 |
+| `GET` | `/api/vault/status` | 保险箱是否已设置密码、当前请求是否已解锁 |
+| `POST` | `/api/vault/setup` | 首次设置保险箱密码（body: `{ password }`），返回会话令牌 |
+| `POST` | `/api/vault/unlock` | 解锁保险箱（body: `{ password }`），返回会话令牌 |
+| `POST` | `/api/vault/lock` | 锁定保险箱，并自动重新隐藏临时显示的文件夹 |
+| `GET` | `/api/vault/folders` | 保险箱文件夹列表（需解锁） |
+| `POST` | `/api/vault/move-in/:id` | 将主相册文件夹移入保险箱（原地 `attrib +s +h`，不移动位置） |
+| `POST` | `/api/vault/move-out/:id` | 将文件夹移出保险箱（原地 `attrib -s -h`，不移动位置） |
+| `POST` | `/api/vault/folders/:id/reveal` | 临时在磁盘显示文件夹（`attrib -s -h`） |
+| `POST` | `/api/vault/folders/:id/hide` | 重新隐藏文件夹（`attrib +s +h`） |
+| `DELETE` | `/api/vault/folders/:id` | 永久删除保险箱中的文件夹 |
+| `POST` | `/api/vault/import-folder` | 直接在保险箱中导入文件夹（body: `{ path }`） |
+| `POST` | `/api/vault/import-files` | 直接在保险箱中导入图片文件（body: `{ paths: [] }`） |
+| `GET` | `/api/settings/status` | 开机密码是否已启用、当前请求是否已解锁（公开） |
+| `POST` | `/api/settings/unlock` | 校验开机密码并返回会话令牌（body: `{ password }`，公开） |
+| `POST` | `/api/settings/startup-password` | 首次设置 / 修改开机密码（修改需 `{ password, oldPassword }` 与有效令牌） |
+| `DELETE` | `/api/settings/startup-password` | 取消开机密码（body: `{ password }`，需有效令牌） |
+| `POST` | `/api/settings/lock` | 立即锁定，已有令牌全部失效（自动锁定到时同样调用此接口） |
+| `GET` | `/api/settings/auto-lock` | 读取自动锁定超时（分钟，0 = 关闭） |
+| `PUT` | `/api/settings/auto-lock` | 设置自动锁定超时（body: `{ minutes }`，0～1440 整数；需开机密码已启用并解锁） |
 | `GET` | `/api/stats` | 统计信息 |
 | `GET` | `/api/health` | 健康检查 |
+
+> 除 `status` / `setup` / `unlock` 外，保险箱接口需携带请求头 `X-Vault-Token`；保险箱图片的 `/media/:id` 需附加查询参数 `?vaultToken=...`（前端已自动处理）。保险箱内接口统一位于 `/api/vault/*`，导入进度复用 `/api/import/progress`。
+>
+> 启用开机密码后，除 `/api/health`、`/api/settings/status`、`/api/settings/unlock`、`/api/vault/lock` 外，所有 `/api/*` 与 `/media/*` 请求都需携带 `X-Startup-Token`（图片标签用 `?startupToken=...`）；未携带或令牌失效返回 `401` 且 `code: STARTUP_LOCKED`，前端收到后自动回到锁屏。
 
 ---
 
@@ -322,6 +375,9 @@ git push origin V1.0.2        # 单独推标签才会触发；普通 git push �
 - **删除范围保护**：后端校验并拒绝删除磁盘根目录、用户主目录、系统目录、AppData、项目目录、数据目录及其祖先路径。
 - **端口自动避让**：端口被占用不会导致崩溃，后端自动顺延并让桌面窗口加载实际端口。
 - **导入期间稳定性**：使用异步分批扫描与事务分批提交，避免大目录导入时界面假死或服务无响应。
+- **保险箱保护**：主相册默认不显示保险箱文件夹与图片；未解锁时相关接口与媒体流返回 401/403，保险箱图片响应禁止浏览器缓存；锁定、关闭页面、退出应用或服务重启时都会自动重新隐藏临时显示的文件夹。
+- **开机密码保护**：可选启用，密码以 `scrypt` 加盐哈希存于本机数据库且不可找回；启用后由后端全局门禁拦截所有未授权的接口与图片请求，令牌仅存内存、重启即失效。
+- **自动锁定保护**：可设置无操作超时，到时清除服务端会话并回到锁屏；全屏自动播放期间不计时，避免播放中被打断。
 
 ---
 
@@ -338,6 +394,9 @@ A：旧版同步扫描会阻塞事件循环。当前版本已改为异步分批�
 
 **Q：为什么用 `node:sqlite` 而不是 `better-sqlite3`？**
 A：`better-sqlite3` 需要本地 C++ 编译工具链，在无 Visual Studio 的环境下无法安装。Node 22.5+ 内置的 `node:sqlite` 无需原生编译，满足全部需求。
+
+**Q：忘记开机密码怎么办？**
+A：密码以加盐哈希保存，软件内无法找回。可以在关闭软件后直接删除本机数据库 `album.db` 中 `app_settings` 表的 `startup_password_hash` / `startup_salt` 字段（置空），即可取消开机密码；照片与标签数据不受影响。请务必牢记密码。
 
 **Q：删除的图片还能找回吗？**
 A：「从相册移除」只删除索引，磁盘文件仍在，重新导入即可恢复；「从磁盘删除」为永久删除，不可恢复。

@@ -6,7 +6,7 @@ function fmtSize(bytes) {
   return (bytes / 1048576).toFixed(2) + ' MB'
 }
 
-export default function PhotoDetail({ photoId, tags, onClose, onChanged, toast, prevId, nextId, position, onNavigate, onOpenViewer }) {
+export default function PhotoDetail({ photoId, tags, onClose, onChanged, onDeleted, toast, prevId, nextId, position, onNavigate, onOpenViewer }) {
   const [photo, setPhoto] = useState(null)
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(true)
@@ -63,7 +63,7 @@ export default function PhotoDetail({ photoId, tags, onClose, onChanged, toast, 
     try {
       await api.deletePhotoIndex(photoId)
       toast('已从索引移除，磁盘文件保留')
-      onChanged(); onClose()
+      onDeleted(photoId)
     } catch (err) { toast(err.message, 'error') }
   }
 
@@ -73,7 +73,7 @@ export default function PhotoDetail({ photoId, tags, onClose, onChanged, toast, 
     try {
       const r = await api.deletePhotoFromDisk(photoId)
       toast(r?.note || '磁盘文件与索引均已删除')
-      onChanged(); onClose()
+      onDeleted(photoId)
     } catch (err) { toast(err.message, 'error') }
   }
 

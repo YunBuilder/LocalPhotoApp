@@ -5,7 +5,7 @@ const MIN_SCALE = 0.25
 const MAX_SCALE = 6
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 
-export default function FullscreenViewer({ photos, index, onNavigate, onClose, toast }) {
+export default function FullscreenViewer({ photos, index, onNavigate, onClose, toast, onPlayingChange }) {
   const [scale, setScale] = useState(1)
   const [tx, setTx] = useState(0)
   const [ty, setTy] = useState(0)
@@ -42,6 +42,12 @@ export default function FullscreenViewer({ photos, index, onNavigate, onClose, t
     const timer = setInterval(() => { goTo(indexRef.current + 1) }, 2800)
     return () => clearInterval(timer)
   }, [playing, goTo])
+
+  // 向宿主上报自动播放状态：自动播放期间不启动空闲自动锁定计时
+  useEffect(() => {
+    onPlayingChange?.(playing)
+    return () => onPlayingChange?.(false)
+  }, [playing, onPlayingChange])
 
   // 系统全屏状态同步
   useEffect(() => {

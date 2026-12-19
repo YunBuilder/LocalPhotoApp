@@ -61,9 +61,41 @@ db.exec(`
     FOREIGN KEY (tag_id) REFERENCES tags(id) ON DELETE CASCADE
   );
 
+  CREATE TABLE IF NOT EXISTS vault_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    password_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS app_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    startup_password_hash TEXT,
+    startup_salt TEXT,
+    auto_lock_minutes INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER
+  );
+
   CREATE INDEX IF NOT EXISTS idx_photos_folder ON photos(folder_id);
   CREATE INDEX IF NOT EXISTS idx_photo_tags_tag ON photo_tags(tag_id);
 `)
+
+// 轻量迁移：旧数据库补齐保险箱相关字段
+function ensureColumn(table, column, definition) {
+  try {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all()
+    if (!cols.some(c => c.name === column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
+    }
+  } catch (e) {
+    console.error(`[db] 迁移字段 ${table}.${column} 失败:`, e.message)
+  }
+}
+ensureColumn('folders', 'vault', 'INTEGER NOT NULL DEFAULT 0')
+ensureColumn('folders', 'origin_path', 'TEXT')
+ensureColumn('folders', 'temp_shown', 'INTEGER NOT NULL DEFAULT 0')
+ensureColumn('app_settings', 'auto_lock_minutes', 'INTEGER NOT NULL DEFAULT 0')
 
 // better-sqlite3 提供 db.transaction(fn)，内置 node:sqlite 没有 —— 补一个兼容实现
 if (typeof db.transaction !== 'function') {

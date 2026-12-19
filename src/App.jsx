@@ -5,6 +5,9 @@ import PhotoGrid from './components/PhotoGrid'
 import PhotoDetail from './components/PhotoDetail'
 import FullscreenViewer from './components/FullscreenViewer'
 import NewTagModal from './components/NewTagModal'
+import VaultModal from './components/VaultModal'
+import SettingsModal from './components/SettingsModal'
+import StartupLock from './components/StartupLock'
 import './styles.css'
 
 function fmtSize(bytes) {
@@ -31,6 +34,18 @@ export default function App() {
   const [viewerId, setViewerId] = useState(null)
   const [toastMsg, setToastMsg] = useState(null)
   const [loading, setLoading] = useState(false)
+  // 保险箱
+  const [vaultInfo, setVaultInfo] = useState({ configured: false, unlocked: false })
+  const [vaultFolders, setVaultFolders] = useState([])
+  const [showVault, setShowVault] = useState(false)
+  const [pendingVaultFolder, setPendingVaultFolder] = useState(null)
+  // 开机密码：checking -> locked | ready
+  const [bootState, setBootState] = useState('checking')
+  const [startupConfigured, setStartupConfigured] = useState(false)
+  const [lockReason, setLockReason] = useState('')
+  const [autoLockMinutes, setAutoLockMinutes] = useState(0)
+  const [autoPlayActive, setAutoPlayActive] = useState(false)
+  const [showSettings, setShowSettings] = useState(false)
 
   const toast = useCallback((msg, type = 'success') => {
     setToastMsg({ msg, type })
@@ -53,13 +68,103 @@ export default function App() {
     } catch (e) { toast(e.message, 'error') }
   }, [toast])
 
-  useEffect(() => { loadMeta() }, [loadMeta])
-  useEffect(() => { const timer = setTimeout(loadPhotos, 250); return () => clearTimeout(timer) }, [loadPhotos])
+  const loadVaultFolders = useCallback(async () => {
+    try {
+      setVaultFolders(await api.vaultFolders())
+    } catch (e) {
+      setVaultFolders([])
+    }
+  }, [])
+
+  // 启动校验：仅在通过开机密码后才加载业务数据，避免锁屏期间发出被拒绝的请求
+  useEffect(() => {
+    const saved = sessionStorage.getItem('startup_token')
+    if (saved) api.setStartupToken(saved)
+    api.settingsStatus().then(s => {
+      setStartupConfigured(!!s.configured)
+      setAutoLockMinutes(Number(s.autoLockMinutes) || 0)
+      if (s.configured && !s.unlocked) {
+        api.setStartupToken(null)
+        sessionStorage.removeItem('startup_token')
+        setBootState('locked')
+      } else {
+        setBootState('ready')
+      }
+    }).catch(() => {
+      // 服务不可用时仍显示主界面，由业务请求给出连接错误提示
+      setBootState('ready')
+    })
+  }, [])
+
+  function handleStartupUnlocked(token) {
+    api.setStartupToken(token)
+    sessionStorage.setItem('startup_token', token)
+    setStartupConfigured(true)
+    setLockReason('')
+    setBootState('ready')
+    toast('欢迎回来')
+  }
+
+  // 服务重启等导致开机会话失效时回到锁屏
+  useEffect(() => {
+    const onLocked = () => {
+      setStartupConfigured(true)
+      setBootState('locked')
+      setShowSettings(false)
+      setShowVault(false)
+    }
+    window.addEventListener('startup-locked', onLocked)
+    return () => window.removeEventListener('startup-locked', onLocked)
+  }, [])
+
+  useEffect(() => { if (bootState === 'ready') loadMeta() }, [loadMeta, bootState])
+  useEffect(() => {
+    if (bootState !== 'ready') return
+    const timer = setTimeout(loadPhotos, 250)
+    return () => clearTimeout(timer)
+  }, [loadPhotos, bootState])
+
+  // 启动时恢复保险箱会话（仅当前标签页/窗口有效）
+  useEffect(() => {
+    if (bootState !== 'ready') return
+    const saved = sessionStorage.getItem('vault_token')
+    if (saved) api.setVaultToken(saved)
+    api.vaultStatus().then(s => {
+      setVaultInfo({ configured: !!s.configured, unlocked: !!s.unlocked })
+      if (s.unlocked) loadVaultFolders()
+      else {
+        api.setVaultToken(null)
+        sessionStorage.removeItem('vault_token')
+      }
+    }).catch(() => {})
+  }, [loadVaultFolders, bootState])
+
+  // 页面关闭/刷新时视为关闭保险箱：通知后端锁定并重新隐藏临时显示的文件夹
+  useEffect(() => {
+    if (!vaultInfo.unlocked) return
+    const onUnload = () => {
+      try {
+        if (navigator.sendBeacon) navigator.sendBeacon('/api/vault/lock')
+        else fetch('/api/vault/lock', { method: 'POST', keepalive: true })
+      } catch (e) {}
+    }
+    window.addEventListener('pagehide', onUnload)
+    window.addEventListener('beforeunload', onUnload)
+    return () => {
+      window.removeEventListener('pagehide', onUnload)
+      window.removeEventListener('beforeunload', onUnload)
+    }
+  }, [vaultInfo.unlocked])
 
   // Electron 原生菜单触发导入
   useEffect(() => {
     if (!window.electronAPI?.onImport) return
     const off = window.electronAPI.onImport(() => setShowPicker(true))
+    return () => off?.()
+  }, [])
+  useEffect(() => {
+    if (!window.electronAPI?.onSettings) return
+    const off = window.electronAPI.onSettings(() => setShowSettings(true))
     return () => off?.()
   }, [])
   useEffect(() => { setSearch(searchInput) }, [searchInput])
@@ -148,7 +253,149 @@ export default function App() {
     } catch (e) { toast(e.message, 'error') }
   }
 
-  const folderName = folders.find(f => f.id === activeFolder)?.name
+  // ---------- 保险箱 ----------
+  async function refreshVaultData() {
+    await loadVaultFolders()
+    await loadMeta()
+    loadPhotos()
+  }
+
+  function handleVaultUnlocked(token) {
+    api.setVaultToken(token)
+    sessionStorage.setItem('vault_token', token)
+    setVaultInfo({ configured: true, unlocked: true })
+    loadVaultFolders()
+    toast('保险箱已解锁')
+  }
+
+  async function handleVaultLock() {
+    try { await api.vaultLock() } catch (e) { toast(e.message, 'error') }
+    api.setVaultToken(null)
+    sessionStorage.removeItem('vault_token')
+    const wasVaultFolder = vaultFolders.some(f => f.id === activeFolder)
+    setVaultInfo(prev => ({ configured: prev.configured, unlocked: false }))
+    setVaultFolders([])
+    if (wasVaultFolder) setActiveFolder(null)
+    setSelected(new Set())
+    setDetailId(null); setViewerId(null)
+    setShowVault(false)
+    setPendingVaultFolder(null)
+    toast('保险箱已锁定，临时显示的文件夹已重新隐藏')
+  }
+
+  async function doMoveToVault(folder) {
+    try {
+      const r = await api.vaultMoveIn(folder.id)
+      toast(r.warning || `已移入保险箱：${folder.name}（原位置已设为系统+隐藏）`)
+      if (activeFolder === folder.id) setActiveFolder(null)
+      setDetailId(null); setViewerId(null)
+      await refreshVaultData()
+    } catch (e) {
+      toast(e.message, 'error')
+    }
+  }
+
+  function handleMoveToVault(folder) {
+    const msg = `将文件夹「${folder.name}」移入保险箱？\n\n文件夹保持在原位置不变，仅执行 attrib +s +h 设为系统+隐藏属性，主相册不再显示（标签保留）。\n\n位置：${folder.path}`
+    if (!window.confirm(msg)) return
+    if (!vaultInfo.unlocked) {
+      setPendingVaultFolder(folder)
+      setShowVault(true)
+      return
+    }
+    doMoveToVault(folder)
+  }
+
+  // 解锁后自动执行此前点击的“移入保险箱”
+  useEffect(() => {
+    if (!vaultInfo.unlocked || !pendingVaultFolder) return
+    const folder = pendingVaultFolder
+    setPendingVaultFolder(null)
+    doMoveToVault(folder)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vaultInfo.unlocked, pendingVaultFolder])
+
+  function handleEnterVaultFolder(folder) {
+    setShowVault(false)
+    setSelected(new Set())
+    setDetailId(null); setViewerId(null)
+    setActiveFolder(folder.id)
+  }
+
+  function handleVaultFolderGone(id) {
+    if (activeFolder === id) setActiveFolder(null)
+    setDetailId(null); setViewerId(null)
+    setSelected(new Set())
+  }
+
+  // ---------- 系统设置 ----------
+  function handleStartupConfigChanged(flag, token) {
+    setStartupConfigured(!!flag)
+    api.setStartupToken(token || null)
+    if (token) sessionStorage.setItem('startup_token', token)
+    else sessionStorage.removeItem('startup_token')
+  }
+
+  function handleStartupLock() {
+    api.setStartupToken(null)
+    sessionStorage.removeItem('startup_token')
+    api.setVaultToken(null)
+    sessionStorage.removeItem('vault_token')
+    setVaultInfo(prev => ({ configured: prev.configured, unlocked: false }))
+    setVaultFolders([])
+    setShowSettings(false); setShowVault(false)
+    setDetailId(null); setViewerId(null); setSelected(new Set())
+    setActiveFolder(null)
+    setAutoPlayActive(false)
+    setBootState('locked')
+  }
+
+  function handleAutoLockChanged(minutes) {
+    setAutoLockMinutes(Number(minutes) || 0)
+  }
+
+  // 空闲自动锁定：仅在开机密码启用、设置了超时，且不在自动播放模式时计时。
+  // 到时先清除服务端会话（使所有窗口/接口失效），再回到开机密码界面。
+  useEffect(() => {
+    if (bootState !== 'ready' || !startupConfigured || !autoLockMinutes || autoPlayActive) return
+    const EVENTS = ['mousemove', 'mousedown', 'keydown', 'wheel', 'touchstart', 'click']
+    let timer = null
+    const lock = async () => {
+      try { await api.settingsLock() } catch (e) {}
+      setLockReason('长时间无操作，已自动锁定，请重新输入开机密码。')
+      handleStartupLock()
+    }
+    const reset = () => {
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(lock, autoLockMinutes * 60000)
+    }
+    EVENTS.forEach(ev => document.addEventListener(ev, reset, { passive: true }))
+    document.addEventListener('scroll', reset, true)
+    window.addEventListener('focus', reset)
+    reset()
+    return () => {
+      if (timer) clearTimeout(timer)
+      EVENTS.forEach(ev => document.removeEventListener(ev, reset))
+      document.removeEventListener('scroll', reset, true)
+      window.removeEventListener('focus', reset)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bootState, startupConfigured, autoLockMinutes, autoPlayActive])
+
+  // 详情弹框内删除图片后不关闭弹框：自动切到下一张（无下一张则上一张，列表空了才关闭）
+  function handlePhotoDeleted(id) {
+    const idx = photos.findIndex(p => p.id === id)
+    const next = idx >= 0 ? (photos[idx + 1] || photos[idx - 1] || null) : null
+    setDetailId(next ? next.id : null)
+    setSelected(prev => { const s = new Set(prev); s.delete(id); return s })
+    // 先从当前列表移除，避免刷新期间上一张/下一张仍指向已删除的图片
+    setPhotos(prev => prev.filter(p => p.id !== id))
+    loadMeta(); loadPhotos()
+  }
+
+  const activeVaultFolder = vaultFolders.find(f => f.id === activeFolder)
+  const viewingVault = !!activeVaultFolder
+  const folderName = folders.find(f => f.id === activeFolder)?.name || activeVaultFolder?.name
 
   // 当前详情图片在过滤后列表中的位置，用于上一张/下一张导航
   const detailIndex = detailId ? photos.findIndex(p => p.id === detailId) : -1
@@ -159,6 +406,13 @@ export default function App() {
   function navigateViewer(i) {
     const p = photos[i]
     if (p) setViewerId(p.id)
+  }
+
+  if (bootState === 'checking') {
+    return <div className="boot-checking">正在启动相册系统…</div>
+  }
+  if (bootState === 'locked') {
+    return <StartupLock onUnlocked={handleStartupUnlocked} reason={lockReason} />
   }
 
   return (
@@ -187,11 +441,43 @@ export default function App() {
               <span>📁</span><span className="name" title={f.path}>{f.name}</span>
               <span className="badge">{f.photo_count}</span>
               <span className="tag-actions folder-actions">
+                <button onClick={e => { e.stopPropagation(); handleMoveToVault(f) }} title="移入保险箱（设为系统+隐藏）">🔒</button>
                 <button onClick={e => { e.stopPropagation(); handleDeleteFolder(f) }} title="从相册移除（保留磁盘文件夹）">⊘</button>
                 <button className="danger" onClick={e => { e.stopPropagation(); handleDeleteFolderDisk(f) }} title="从磁盘删除整个文件夹（不可恢复）">✕</button>
               </span>
             </div>
           ))}
+        </div>
+
+        <div className="side-section vault-section">
+          <div className="side-title">
+            <span>保险箱</span>
+            <span className="vault-title-right">
+              {vaultInfo.unlocked
+                ? <span className="vault-pill unlocked">已解锁</span>
+                : <span className="vault-pill">已锁定</span>}
+            </span>
+          </div>
+          {!vaultInfo.unlocked ? (
+            <div className="folder-item vault-entry" onClick={() => setShowVault(true)}>
+              <span>🔐</span><span className="name">打开保险箱</span>
+            </div>
+          ) : (
+            <>
+              <div className="folder-item vault-entry" onClick={() => setShowVault(true)}>
+                <span>🗄</span><span className="name">管理 / 导入…</span>
+              </div>
+              {vaultFolders.map(f => (
+                <div key={'vault-' + f.id} title={f.path}
+                  className={'folder-item vault-folder' + (activeFolder === f.id ? ' active' : '')}
+                  onClick={() => setActiveFolder(f.id)}>
+                  <span>📁</span><span className="name">{f.name}</span>
+                  <span className="badge">{f.photo_count}</span>
+                </div>
+              ))}
+              {vaultFolders.length === 0 && <div className="vault-empty-tip">保险箱是空的</div>}
+            </>
+          )}
         </div>
 
         <div className="side-section">
@@ -212,6 +498,18 @@ export default function App() {
           {tags.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-faint)', padding: '4px 9px' }}>还没有标签</div>}
         </div>
 
+        <div className="side-section settings-side-section">
+          <div className="side-title">系统</div>
+          <div className="folder-item" onClick={() => setShowSettings(true)}>
+            <span>⚙</span><span className="name">系统设置</span>
+            {startupConfigured && (
+              <span className="vault-pill unlocked" title={autoLockMinutes ? `无操作 ${autoLockMinutes} 分钟后自动锁定` : '开机密码已启用'}>
+                {autoLockMinutes ? `自动锁定 ${autoLockMinutes}分` : '开机密码'}
+              </span>
+            )}
+          </div>
+        </div>
+
         <div className="side-footer">
           <div className="stat-row"><span>图片</span><span>{stats.photos}</span></div>
           <div className="stat-row"><span>标签</span><span>{stats.tags}</span></div>
@@ -222,8 +520,14 @@ export default function App() {
       {/* 主区 */}
       <main className="main">
         <div className="toolbar">
-          <h2>{folderName || '全部图片'}</h2>
+          <h2>
+            {viewingVault ? '🔐 ' : ''}{folderName || '全部图片'}
+            {viewingVault && <span className="vault-badge">保险箱</span>}
+          </h2>
           <span className="sub">{photos.length} 张{loading ? ' · 加载中…' : ''}</span>
+          {viewingVault && (
+            <button className="btn mini" onClick={() => { if (window.confirm('锁定保险箱？\n\n临时在磁盘显示的文件夹会被重新隐藏。')) handleVaultLock() }}>锁定保险箱</button>
+          )}
           <div className="spacer" />
           <div className="search-box">
             <span className="icon">⌕</span>
@@ -280,11 +584,33 @@ export default function App() {
 
       {showPicker && <FolderPicker onClose={() => setShowPicker(false)} onImported={handleImported} />}
       {showNewTag && <NewTagModal onClose={() => setShowNewTag(false)} onCreate={handleCreateTag} />}
+      {showSettings && <SettingsModal
+        configured={startupConfigured}
+        autoLockMinutes={autoLockMinutes}
+        onConfigChanged={handleStartupConfigChanged}
+        onAutoLockChanged={handleAutoLockChanged}
+        onLock={handleStartupLock}
+        onClose={() => setShowSettings(false)}
+        toast={toast}
+      />}
+      {showVault && <VaultModal
+        vaultInfo={vaultInfo}
+        vaultFolders={vaultFolders}
+        pendingFolderName={pendingVaultFolder?.name}
+        onUnlocked={handleVaultUnlocked}
+        onLockAndClose={handleVaultLock}
+        onClose={() => { setShowVault(false); setPendingVaultFolder(null) }}
+        onEnterFolder={handleEnterVaultFolder}
+        onFolderGone={handleVaultFolderGone}
+        onVaultChanged={refreshVaultData}
+        toast={toast}
+      />}
       {detailId && <PhotoDetail
         photoId={detailId}
         tags={tags}
         onClose={() => setDetailId(null)}
         onChanged={() => { loadMeta(); loadPhotos() }}
+        onDeleted={handlePhotoDeleted}
         toast={toast}
         prevId={detailIndex > 0 ? photos[detailIndex - 1].id : null}
         nextId={detailIndex >= 0 && detailIndex < photos.length - 1 ? photos[detailIndex + 1].id : null}
@@ -297,6 +623,7 @@ export default function App() {
         index={viewerIndex}
         onNavigate={navigateViewer}
         onClose={() => setViewerId(null)}
+        onPlayingChange={setAutoPlayActive}
         toast={toast}
       />}
       {toastMsg && <div className={'toast ' + toastMsg.type}>{toastMsg.msg}</div>}
